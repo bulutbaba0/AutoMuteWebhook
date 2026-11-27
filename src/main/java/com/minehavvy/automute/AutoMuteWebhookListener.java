@@ -42,23 +42,35 @@ public class AutoMuteWebhookListener {
 
             Method registerMethod = eventsClass.getMethod("register", listenerInterface);
             registerMethod.invoke(eventsInstance, proxyListener);
+            Bukkit.getLogger().info("[AutoMuteWebhook] LiteBans Events dinleyicisi basariyla baglandi.");
         } catch (Exception e) {
-            Bukkit.getLogger().warning("LiteBans Events dinleyicisi baglanamadi: " + e.getMessage());
+            Bukkit.getLogger().warning("[AutoMuteWebhook] LiteBans Events dinleyicisi baglanamadi: " + e);
         }
     }
 
     private void handleEntryAdded(Object entry) {
         if (entry == null) {
+            Bukkit.getLogger().warning("[AutoMuteWebhook] entryAdded null geldi.");
             return;
         }
 
         String type = invokeString(entry, "getType");
+        String executorName = invokeString(entry, "getExecutorName");
+        String executorUuid = invokeString(entry, "getExecutorUUID");
+        String uuid = invokeString(entry, "getUuid");
+        String reasonRaw = invokeString(entry, "getReason");
+        long durationMs = invokeLong(entry, "getDuration");
+        long untilMs = invokeLong(entry, "getUntil");
+
+        Bukkit.getLogger().info("[AutoMuteWebhook] entryAdded -> type=" + type
+                + ", executorName=" + executorName
+                + ", executorUUID=" + executorUuid
+                + ", targetUUID=" + uuid);
+
         if (!"mute".equalsIgnoreCase(type)) {
             return;
         }
 
-        String executorName = invokeString(entry, "getExecutorName");
-        String executorUuid = invokeString(entry, "getExecutorUUID");
         boolean isConsole = "Console".equalsIgnoreCase(executorName)
                 || "#Console".equalsIgnoreCase(executorName)
                 || "CONSOLE".equalsIgnoreCase(executorName)
@@ -66,13 +78,9 @@ public class AutoMuteWebhookListener {
                 || executorUuid.isEmpty();
 
         if (!isConsole) {
+            Bukkit.getLogger().info("[AutoMuteWebhook] Console disi islem oldugu icin atlandi.");
             return;
         }
-
-        String uuid = invokeString(entry, "getUuid");
-        String reasonRaw = invokeString(entry, "getReason");
-        long durationMs = invokeLong(entry, "getDuration");
-        long untilMs = invokeLong(entry, "getUntil");
 
         String playerName = resolvePlayerName(uuid);
         String reason = (reasonRaw != null && !reasonRaw.isBlank())
@@ -196,8 +204,11 @@ public class AutoMuteWebhookListener {
 
         CompletableFuture.runAsync(() -> {
             try {
-                httpClient.send(request, HttpResponse.BodyHandlers.discarding());
-            } catch (Exception ignored) {
+                HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                Bukkit.getLogger().info("[AutoMuteWebhook] Discord yanit kodu: " + response.statusCode()
+                        + " | govde: " + response.body());
+            } catch (Exception e) {
+                Bukkit.getLogger().warning("[AutoMuteWebhook] Webhook gonderim hatasi: " + e);
             }
         });
     }
