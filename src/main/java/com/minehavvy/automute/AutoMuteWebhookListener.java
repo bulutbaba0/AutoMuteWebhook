@@ -1,17 +1,18 @@
 package com.minehavvy.automute;
 
-import litebans.api.Database;
-import litebans.api.Entry;
-import litebans.api.Events;
 import org.bukkit.Bukkit;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.ResultSet;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 public class AutoMuteWebhookListener {
 
@@ -21,34 +22,65 @@ public class AutoMuteWebhookListener {
     private final HttpClient httpClient = HttpClient.newHttpClient();
 
     public void register() {
-        Events.get().register(new Events.Listener() {
-            @Override
-            public void entryAdded(Entry entry) {
-                if (!"mute".equalsIgnoreCase(entry.getType())) {
-                    return;
-                }
+        try {
+            Class<?> eventsClass = Class.forName("litebans.api.Events");
+            Class<?> listenerInterface = Class.forName("litebans.api.Events$Listener");
 
-                String executorName = entry.getExecutorName();
-                String executorUuid = entry.getExecutorUUID();
-                boolean isConsole = "Console".equalsIgnoreCase(executorName)
-                        || "#Console".equalsIgnoreCase(executorName)
-                        || "CONSOLE".equalsIgnoreCase(executorName)
-                        || executorUuid == null
-                        || executorUuid.isEmpty();
+            Method getMethod = eventsClass.getMethod("get");
+            Object eventsInstance = getMethod.invoke(null);
 
-                if (!isConsole) {
-                    return;
-                }
+            Object proxyListener = Proxy.newProxyInstance(
+                    listenerInterface.getClassLoader(),
+                    new Class<?>[]{listenerInterface},
+                    (proxy, method, args) -> {
+                        if ("entryAdded".equals(method.getName()) && args != null && args.length == 1) {
+                            handleEntryAdded(args[0]);
+                        }
+                        return null;
+                    }
+            );
 
-                String playerName = resolvePlayerName(entry.getUuid());
-                String reason = entry.getReason() != null && !entry.getReason().isBlank()
-                        ? escapeJson(entry.getReason())
-                        : "Sebep belirtilmedi";
-                String durationText = formatDuration(entry.getDuration(), entry.getUntil());
+            Method registerMethod = eventsClass.getMethod("register", listenerInterface);
+            registerMethod.invoke(eventsInstance, proxyListener);
+        } catch (Exception e) {
+            Bukkit.getLogger().warning("LiteBans Events dinleyicisi baglanamadi: " + e.getMessage());
+        }
+    }
 
-                sendWebhookEmbed(escapeJson(playerName), reason, escapeJson(durationText));
-            }
-        });
+    private void handleEntryAdded(Object entry) {
+        if (entry == null) {
+            return;
+        }
+
+        String type = invokeString(entry, "getType");
+        if (!"mute".equalsIgnoreCase(type)) {
+            return;
+        }
+
+        String executorName = invokeString(entry, "getExecutorName");
+        String executorUuid = invokeString(entry, "getExecutorUUID");
+        boolean isConsole = "Console".equalsIgnoreCase(executorName)
+                || "#Console".equalsIgnoreCase(executorName)
+                || "CONSOLE".equalsIgnoreCase(executorName)
+                || executorUuid == null
+                || executorUuid.isEmpty();
+
+        if (!isConsole) {
+            return;
+        }
+
+        String uuid = invokeString(entry, "getUuid");
+        String reasonRaw = invokeString(entry, "getReason");
+        long durationMs = invokeLong(entry, "getDuration");
+        long untilMs = invokeLong(entry, "getUntil");
+
+        String playerName = resolvePlayerName(uuid);
+        String reason = (reasonRaw != null && !reasonRaw.isBlank())
+                ? escapeJson(reasonRaw)
+                : "Sebep belirtilmedi";
+        String durationText = formatDuration(durationMs, untilMs);
+
+        sendWebhookEmbed(escapeJson(playerName), reason, escapeJson(durationText));
     }
 
     private String resolvePlayerName(String uuidString) {
@@ -64,18 +96,55 @@ public class AutoMuteWebhookListener {
         } catch (IllegalArgumentException ignored) {
         }
 
-        String dbName = Database.get().getObject(
-                "SELECT name FROM {players} WHERE uuid=? LIMIT 1",
-                rs -> {
-                    try {
-                        return rs.getString("name");
-                    } catch (Exception e) {
-                        return null;
-                    }
-                },
-                uuidString
-        );
-        return (dbName != null && !dbName.isBlank()) ? dbName : uuidString;
+        try {
+            Class<?> dbClass = Class.forName("litebans.api.Database");
+            Object dbInstance = dbClass.getMethod("get").invoke(null);
+            Function<ResultSet, String> mapper = rs -> {
+                try {
+                    return rs.getString("name");
+                } catch (Exception e) {
+                    return null;
+                }
+            };
+            Method getObjectMethod = dbClass.getMethod(
+                    "getObject",
+                    String.class,
+                    Function.class,
+                    Object[].class
+            );
+            Object result = getObjectMethod.invoke(
+                    dbInstance,
+                    "SELECT name FROM {players} WHERE uuid=? LIMIT 1",
+                    mapper,
+                    new Object[]{new Object[]{uuidString}}
+            );
+            if (result instanceof String dbName && !dbName.isBlank()) {
+                return dbName;
+            }
+        } catch (Exception ignored) {
+        }
+
+        return uuidString;
+    }
+
+    private String invokeString(Object target, String methodName) {
+        try {
+            Method m = target.getClass().getMethod(methodName);
+            Object val = m.invoke(target);
+            return val != null ? val.toString() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private long invokeLong(Object target, String methodName) {
+        try {
+            Method m = target.getClass().getMethod(methodName);
+            Object val = m.invoke(target);
+            return val instanceof Number num ? num.longValue() : 0L;
+        } catch (Exception e) {
+            return 0L;
+        }
     }
 
     private String formatDuration(long durationMs, long untilMs) {
